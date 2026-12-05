@@ -26,6 +26,18 @@ BATAS_PENGINGAT = 30
 TANPA_PING_PENGINGAT = discord.AllowedMentions(
     everyone=False, roles=False, users=True
 )
+LABEL_ULANG = {
+    "sekali": "sekali",
+    "harian": "setiap hari",
+    "mingguan": "setiap minggu",
+    "harikerja": "hari kerja",
+}
+PILIHAN_ULANG = [
+    app_commands.Choice(name="Sekali saja", value="sekali"),
+    app_commands.Choice(name="Setiap hari", value="harian"),
+    app_commands.Choice(name="Setiap minggu", value="mingguan"),
+    app_commands.Choice(name="Hari kerja (Senin sampai Jumat)", value="harikerja"),
+]
 
 
 def migrasi_pengingat():
@@ -114,6 +126,37 @@ def hitung_waktu_target(jam, menit, tanggal, sekarang):
   return target, None
 
 
+def jenis_ulang(p):
+  nilai = p.get("ulang")
+  return nilai if nilai in LABEL_ULANG else "sekali"
+
+
+def geser_hari_kerja(target):
+  while target.weekday() >= 5:
+    target += timedelta(days=1)
+  return target
+
+
+def langkah_ulang(target, ulang):
+  if ulang == "mingguan":
+    return target + timedelta(days=7)
+  target += timedelta(days=1)
+  if ulang == "harikerja":
+    target = geser_hari_kerja(target)
+  return target
+
+
+def waktu_berikutnya(w, ulang, sekarang):
+  target = langkah_ulang(w, ulang)
+  while target <= sekarang:
+    target = langkah_ulang(target, ulang)
+  return target
+
+
+def aman_kotak_kode(teks):
+  return str(teks).replace("```", "`\u200b``")
+
+
 async def coba_kirim_pengingat(tujuan, teks, path):
   kwargs = {"allowed_mentions": TANPA_PING_PENGINGAT}
   if path:
@@ -125,8 +168,13 @@ async def coba_kirim_pengingat(tujuan, teks, path):
     return False
 
 
-async def kirim_pengingat(p, telat):
-  teks = f"<@{p.get('user_id')}> **Pengingat:** {p.get('pesan', '')}"
+async def kirim_pengingat(p, telat, hapus_gambar=True):
+  ulang = jenis_ulang(p)
+  label = "" if ulang == "sekali" else f" ({LABEL_ULANG[ulang]})"
+  teks = (
+      f"<@{p.get('user_id')}> **Pengingat{label}:**\n```\n"
+      f"{aman_kotak_kode(p.get('pesan', ''))}\n```"
+  )
   if telat > 300:
     teks += (
         f"\n(terkirim terlambat sekitar {int(telat // 60)} menit karena bot"
@@ -150,7 +198,8 @@ async def kirim_pengingat(p, telat):
       await coba_kirim_pengingat(user, teks, path)
     except Exception:
       pass
-  hapus_gambar_pengingat(p)
+  if hapus_gambar:
+    hapus_gambar_pengingat(p)
 
 
 async def jalankan_pengingat_jatuh_tempo():
@@ -168,9 +217,17 @@ async def jalankan_pengingat_jatuh_tempo():
         continue
       if w > sekarang:
         continue
-      daftar.remove(p)
+      ulang = jenis_ulang(p)
+      if ulang == "sekali":
+        daftar.remove(p)
+        simpan_data()
+        await kirim_pengingat(p, (sekarang - w).total_seconds())
+        continue
+      p["waktu"] = waktu_berikutnya(w, ulang, sekarang).isoformat()
       simpan_data()
-      await kirim_pengingat(p, (sekarang - w).total_seconds())
+      await kirim_pengingat(
+          p, (sekarang - w).total_seconds(), hapus_gambar=False
+      )
 
 
 async def loop_pengingat():
@@ -185,14 +242,16 @@ async def loop_pengingat():
 
 @tree.command(
     name="ingatkan",
-    description="Buat pengingat WIB, bisa pakai tanggal dan gambar",
+    description="Buat pengingat WIB, bisa berulang, pakai tanggal dan gambar",
 )
+@app_commands.choices(ulang=PILIHAN_ULANG)
 @app_commands.describe(
     jam="Jam 0 sampai 23 (WIB)",
     menit="Menit 0 sampai 59",
     pesan="Isi pengingat",
     tanggal="Opsional, format DD-MM atau DD-MM-YYYY",
     gambar="Opsional, gambar yang ikut dikirim saat pengingat berbunyi",
+    ulang="Opsional, ulangi pengingat. Kosongkan untuk sekali saja",
 )
 async def ingatkan(
     interaction: discord.Interaction,
@@ -201,7 +260,9 @@ async def ingatkan(
     pesan: str,
     tanggal: str = None,
     gambar: discord.Attachment = None,
+    ulang: app_commands.Choice[str] = None,
 ):
+  jenis = ulang.value if ulang else "sekali"
   if gambar is not None:
     if not gambar.content_type or not gambar.content_type.startswith("image/"):
       await interaction.response.send_message(
@@ -227,6 +288,8 @@ async def ingatkan(
   if masalah:
     await interaction.response.send_message(masalah, ephemeral=True)
     return
+  if jenis == "harikerja":
+    target = geser_hari_kerja(target)
   await interaction.response.defer(ephemeral=True)
   dipakai = {p.get("id") for p in daftar}
   nomor = random.randint(100000, 999999)
@@ -251,13 +314,20 @@ async def ingatkan(
       "user_id": interaction.user.id,
       "guild_id": interaction.guild_id,
       "gambar": path,
+      "ulang": jenis,
   })
   simpan_data()
-  jenis = "server" if interaction.guild_id else "pribadi"
+  tempat = "server" if interaction.guild_id else "pribadi"
   tambahan = " dengan gambar" if path else ""
+  if jenis == "sekali":
+    keterangan = f"untuk {target:%d-%m-%Y %H:%M} WIB"
+  else:
+    keterangan = (
+        f"{LABEL_ULANG[jenis]} jam {target:%H:%M} WIB, mulai"
+        f" {target:%d-%m-%Y}. Hentikan dengan /hapusingat {nomor}"
+    )
   await interaction.followup.send(
-      f"Pengingat {jenis}{tambahan} diset untuk {target:%d-%m-%Y %H:%M} WIB"
-      f" (ID {nomor}).",
+      f"Pengingat {tempat}{tambahan} diset {keterangan} (ID {nomor}).",
       ephemeral=True,
   )
 
@@ -282,6 +352,8 @@ async def listingat(interaction: discord.Interaction):
     w = waktu_pengingat(p)
     teks_waktu = f"{w.astimezone(ZONA_WIB):%d-%m-%Y %H:%M}" if w else "?"
     tanda = " (ada gambar)" if path_gambar_pengingat(p) else ""
+    if jenis_ulang(p) != "sekali":
+      tanda = f" ({LABEL_ULANG[jenis_ulang(p)]}){tanda}"
     pembuat = f" oleh <@{p.get('user_id')}>" if interaction.guild_id else ""
     baris.append(
         f"`{p.get('id')}` {teks_waktu} WIB{pembuat}{tanda}:"

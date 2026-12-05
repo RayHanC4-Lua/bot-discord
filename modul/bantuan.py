@@ -46,7 +46,7 @@ HELP_KATEGORI = {
     "Chat AI dan Pengingat": [
         ("chat", "Mulai sesi ngobrol dengan AI di channel ini"),
         ("endchat", "Hentikan sesi chat AI dan hapus riwayatnya"),
-        ("ingatkan", "Buat pengingat WIB, bisa pakai tanggal dan gambar"),
+        ("ingatkan", "Buat pengingat WIB, bisa berulang, pakai tanggal dan gambar"),
         ("listingat", "Lihat pengingat server ini, atau pengingat pribadi di DM"),
         ("hapusingat", "Hapus pengingat berdasarkan ID"),
     ],
